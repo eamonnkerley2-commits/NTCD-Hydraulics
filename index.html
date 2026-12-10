@@ -945,7 +945,7 @@ function calcHGL(){
 
   // Build results table
   var hd='<thead><tr>'
-    +'<th>Pipe ID</th><th>Slope (ft/ft)</th><th>Qfull (cfs)</th><th>Q/Qfull</th><th>Regime</th>'
+    +'<th>Pipe ID</th><th>Slope (ft/ft)</th><th>Q (cfs)</th><th>Q (gpm)</th><th>Qfull (cfs)</th><th>Q/Qfull</th><th>Regime</th>'
     +'<th>Normal Depth (ft)</th><th>HGL at DS (ft)</th><th>HGL at US (ft)</th>'
     +'<th>Freeboard (ft)</th><th>Velocity (ft/s)</th><th>hf (ft)</th><th>Total hL (ft)</th><th>Status</th>'
     +'</tr></thead><tbody>';
@@ -957,6 +957,8 @@ function calcHGL(){
     bd+='<tr>'
       +'<td>'+p.id+'</td>'
       +'<td>'+p.slope.toFixed(6)+'</td>'
+      +'<td>'+Q.toFixed(2)+'</td>'
+      +'<td>'+(Q*449).toFixed(0)+'</td>'
       +'<td>'+res.Qfull.toFixed(2)+'</td>'
       +'<td>'+res.ratio.toFixed(3)+'</td>'
       +'<td>'+regime+'</td>'
