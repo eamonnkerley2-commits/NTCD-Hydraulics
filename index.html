@@ -229,6 +229,7 @@ tr:hover td{background:#1a2535}
     </div>
     <div class="f"><label>Outfall DS Pipe Invert (ft)</label><input type="number" id="hgl_out_inv" value="3876.908" step="0.001"><div class="un">Invert of last pipe at outfall</div></div>
     <div class="f"><label>Tailwater Elevation (ft) — blank = free outfall</label><input type="text" id="hgl_tw" placeholder="Leave blank for free outfall"><div class="un">Enter to fix downstream HGL</div></div>
+    <div class="f"><label>Known HGL at Upstream End (ft) — optional</label><input type="text" id="hgl_start" placeholder="e.g. pond / headwater WSE"><div class="un">Checks the pipe has enough head; does not change the calc</div></div>
   </div>
 </div>
 
@@ -930,7 +931,15 @@ function calcHGL(){
   document.getElementById('hgl_rt').innerHTML=hd+bd+'</tbody>'+profHd+profBd+'</tbody></table>';
   var Qshow=Qunit==='gpm'?Q_raw.toFixed(0)+' gpm ('+Q.toFixed(3)+' cfs)':Q.toFixed(3)+' cfs';
   var bcNote=tw!==null?'Fixed tailwater='+tw.toFixed(2)+' ft':'Free outfall — HGL anchored at outfall invert ('+outInv.toFixed(3)+'ft) + normal depth';
-  document.getElementById('hgl_no').innerHTML='Q='+Qshow+' | Boundary: '+bcNote;
+  var usReq=results[0].HGL_US;
+  var stStr=(document.getElementById('hgl_start')||{value:''}).value.trim();
+  var stNote='';
+  if(stStr!==''&&!isNaN(parseFloat(stStr))){
+    var stH=parseFloat(stStr), marg=stH-usReq;
+    if(marg>=0) stNote=' | <span style="color:#22c55e">✓ Upstream check: required HGL '+usReq.toFixed(2)+' ft, available '+stH.toFixed(2)+' ft — '+marg.toFixed(2)+' ft of head to spare</span>';
+    else stNote=' | <span style="color:#ef4444">⚠ Upstream check: required HGL '+usReq.toFixed(2)+' ft exceeds available '+stH.toFixed(2)+' ft by '+(-marg).toFixed(2)+' ft — pipe cannot pass this Q with the available head</span>';
+  }
+  document.getElementById('hgl_no').innerHTML='Q='+Qshow+' | Boundary: '+bcNote+stNote;
 
   // Draw profile
   var ve=parseFloat(gv('hgl_ve'))||1;
