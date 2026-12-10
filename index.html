@@ -111,7 +111,10 @@ tr:hover td{background:#1a2535}
 <header>
   <div><div class="logo">NTCD</div><div class="logo-sub">Hydraulics Calculator</div></div>
   <div class="hdr-right">
+    <button class="print-btn" onclick="openProject()">⇪ Open</button>
+    <button class="print-btn" onclick="saveProject()">⇩ Save</button>
     <button class="print-btn" onclick="doPrint()">⎙ Print / PDF</button>
+    <input type="file" id="proj_file" accept=".json,.ntcd,application/json" style="display:none">
     <div class="hdr-badge">All Calculators</div>
   </div>
 </header>
@@ -554,6 +557,56 @@ function makeScale(dataMin,dataMax,pxMin,pxMax){
   var span=dataMax-dataMin||1;
   return function(v){return pxMin+(v-dataMin)/(span)*(pxMax-pxMin);};
 }
+
+
+// ── Save / Open project ───────────────────────────────────────
+function saveProject(){
+  var data={app:'NTCD Hydraulics Calculator',version:1,saved:new Date().toISOString(),fields:{}};
+  document.querySelectorAll('input[id],select[id],textarea[id]').forEach(function(el){
+    if(el.type==='file'||el.type==='button') return;
+    data.fields[el.id]=(el.type==='checkbox'||el.type==='radio')?el.checked:el.value;
+  });
+  var nm=(document.getElementById('pj_name')||{}).value||'NTCD_Project';
+  nm=nm.replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'_')||'NTCD_Project';
+  var blob=new Blob([JSON.stringify(data,null,1)],{type:'application/json'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=nm+'.ntcd.json';
+  document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},500);
+}
+function openProject(){
+  var f=document.getElementById('proj_file');
+  f.value='';f.click();
+}
+function loadProjectData(data){
+  var F=data&&data.fields;
+  if(!F) throw new Error('Not an NTCD project file');
+  Object.keys(F).forEach(function(id){
+    var el=document.getElementById(id);
+    if(!el||el.type==='file') return;
+    if(el.type==='checkbox'||el.type==='radio') el.checked=!!F[id]; else el.value=F[id];
+    try{
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+    }catch(e){}
+  });
+  ['calcPL','calcHGL','calcSG','calcSD','calcCV','calcOC','calcRR','calcVG','calcRO','calcTC','calcWO','calcDR'].forEach(function(fn){
+    try{ if(typeof window[fn]==='function') window[fn](); }catch(e){}
+  });
+}
+window.addEventListener('DOMContentLoaded',function(){
+  var f=document.getElementById('proj_file');
+  if(!f) return;
+  f.addEventListener('change',function(){
+    var file=f.files&&f.files[0]; if(!file) return;
+    var r=new FileReader();
+    r.onload=function(){
+      try{ loadProjectData(JSON.parse(r.result)); }
+      catch(e){ alert('Could not open file: '+e.message); }
+    };
+    r.readAsText(file);
+  });
+});
 
 // ── Print ─────────────────────────────────────────────────────
 function doPrint(){
