@@ -218,6 +218,7 @@ tr:hover td{background:#1a2535}
 
 <div class="card"><div class="ct">Project Flow &amp; Outfall Boundary</div>
   <div class="g3">
+    <div class="f"><label>Mode</label><select id="hgl_mode"><option value="given" selected>Given Q — check the pipe</option><option value="solve">Solve for Q at known upstream WSE</option></select><div class="un">Solve mode needs the Known HGL at Upstream End (pond WSE); the Q field is ignored</div></div>
     <div class="f"><label>Design Flow Q</label>
       <div style="display:flex;gap:6px;align-items:center">
         <input type="number" id="hgl_Q" value="15.6" step="0.1" style="flex:1">
@@ -783,6 +784,100 @@ function normalDepth(Q,D_in,slope,n){
 }
 
 // ── Main HGL calculator ───────────────────────────────────────
+
+// Critical depth (ft) in a circular pipe, D in inches, Q in cfs
+function criticalDepth(Q,D_in){
+  var D=D_in/12, lo=1e-4, hi=D;
+  function f(y){
+    var th=2*Math.acos(1-2*y/D);
+    var A=D*D/8*(th-Math.sin(th));
+    var T=D*Math.sin(th/2);
+    return A*A*A/T-Q*Q/32.2;
+  }
+  if(f(hi*0.9999)<0) return D;
+  for(var n=0;n<60;n++){var m=(lo+hi)/2; if(f(m)<0) lo=m; else hi=m;}
+  return (lo+hi)/2;
+}
+
+// Core HGL computation for a given flow (cfs). Returns results + pond-energy requirement.
+function hglCompute(Q,pipes,tw,knownHGL){
+  // Calculate full-pipe hydraulics for each pipe
+  var results=[];
+  for(var i=0;i<pipes.length;i++){
+    var p=pipes[i];
+    var r=p.D/12/2; // radius ft
+    var Af=Math.PI*r*r, Rf=r/2;
+    var Qfull=p.slope>0?(1.486/p.n)*Af*Math.pow(Rf,2/3)*Math.pow(p.slope,0.5):0;
+    var ratio=Qfull>0?Q/Qfull:999;
+    var pressurized=ratio>=1.0;
+    var yn=normalDepth(Q,p.D,p.slope,p.n);
+    var V=Af>0?Q/Af:0;
+    // Head losses use full-pipe geometry (per Excel methodology)
+    var hf=Rf>0?Math.pow(Q*p.n/(1.486*Af*Math.pow(Rf,2/3)),2)*p.L:0;
+    var he=p.ke*V*V/64.4;
+    var hx=p.kx*V*V/64.4;
+    var htot=hf+he+hx;
+    results.push({pipe:p,Qfull:Qfull,ratio:ratio,pressurized:pressurized,yn:yn,V:V,hf:hf,he:he,hx:hx,htot:htot});
+  }
+
+  // ── Boundary + chain (DS -> US) ───────────────────────────────
+  var lastRes=results[results.length-1], lastP=lastRes.pipe;
+  var outCrown=lastP.di+lastP.D/12;
+  // Case A: free-flow (gravity) — start at outlet invert + normal depth, or tailwater
+  var startA=(tw!==null)?tw:lastP.di+lastRes.yn;
+  // Case B: full-flow / outlet control — start at max(tailwater, (dc+D)/2 above invert)
+  var dcL=criticalDepth(Q,lastP.D);
+  var startB=lastP.di+(Math.min(dcL,lastP.D/12)+lastP.D/12)/2;
+  if(tw!==null&&tw>startB) startB=tw;
+
+  function chain(start){
+    var out=[],hds=start;
+    for(var k=results.length-1;k>=0;k--){
+      var b=results[k], r={};
+      for(var key in b) r[key]=b[key];
+      var pp=r.pipe;
+      r.HGL_DS=Math.max(hds,pp.di+r.yn);
+      r.depthCtl=(r.HGL_DS+r.htot)<(pp.ui+r.yn);
+      r.HGL_US=Math.max(r.HGL_DS+r.htot,pp.ui+r.yn);
+      r.depth_DS=r.HGL_DS-pp.di;
+      r.depth_US=r.HGL_US-pp.ui;
+      var crUS=pp.ui+pp.D/12, crDS=pp.di+pp.D/12;
+      r.surcharged=r.HGL_US>crUS;
+      r.pressurized=r.ratio>=1.0||(r.HGL_US>crUS&&r.HGL_DS>crDS);
+      r.flooding=pp.rim>0&&r.HGL_US>pp.rim;
+      r.freeboard=pp.rim>0?pp.rim-r.HGL_US:null;
+      if(r.flooding) r.status='<span style="color:#ef4444">⚠ Flooding</span>';
+      else if(r.pressurized||r.surcharged) r.status='<span style="color:#a855f7">⚡ Pressurized</span>';
+      else if(r.ratio>0.85) r.status='<span style="color:#f59e0b">⚠ Near Capacity</span>';
+      else r.status='<span style="color:#22c55e">✓ OK</span>';
+      out.unshift(r);
+      hds=r.HGL_US;
+    }
+    return out;
+  }
+  var caseA=chain(startA);
+  // Pressure (full-flow) case warranted when: tailwater above outlet crown, a pipe is at/over
+  // capacity, free-flow case surcharges a pipe, or a known upstream HGL submerges the inlet.
+  var anyOver=results.some(function(r){return r.ratio>=1;});
+  var anySur=caseA.some(function(r){return r.surcharged;});
+  var inletCrown=results[0].pipe.ui+results[0].pipe.D/12;
+  var whyP=[];
+  if(tw!==null&&tw>outCrown) whyP.push('tailwater above outlet crown');
+  if(anyOver) whyP.push('Q ≥ Qfull in a pipe');
+  if(anySur) whyP.push('free-flow case surcharges a pipe');
+  if(knownHGL!==null&&knownHGL>inletCrown) whyP.push('known upstream HGL submerges the inlet');
+  var caseB=whyP.length?chain(startB):null;
+  var govB=caseB&&caseB[0].HGL_US>caseA[0].HGL_US+0.005;
+  var HGL_DS_outfall=govB?startB:startA;
+  results=govB?caseB:caseA;
+  // Energy needed at the pond: inlet water surface + velocity head (+ entrance loss when depth-controlled)
+  var r0=results[0], D0=r0.pipe.D/12, y0=Math.min(Math.max(r0.depth_US,0.001),D0);
+  var th0=2*Math.acos(1-2*y0/D0), A0=(y0>=D0*0.9999)?Math.PI*D0*D0/4:D0*D0/8*(th0-Math.sin(th0));
+  var V0=Q/A0, vh0=V0*V0/64.4;
+  var usReq=r0.HGL_US+vh0+(r0.depthCtl?r0.pipe.ke*vh0:0);
+  return {results:results,caseA:caseA,caseB:caseB,govB:govB,whyP:whyP,HGL_DS_outfall:HGL_DS_outfall,lastP:lastP,r0:r0,usReq:usReq};
+}
+
 function calcHGL(){
   var Q_raw=parseFloat(document.getElementById('hgl_Q').value)||0;
   var Qunit=gv('hgl_Qunit');
@@ -814,62 +909,39 @@ function calcHGL(){
   // Last pipe DS invert for free outfall
   var lastPipe=pipes[pipes.length-1];
 
-  // Calculate full-pipe hydraulics for each pipe
-  var results=[];
-  for(var i=0;i<pipes.length;i++){
-    var p=pipes[i];
-    var r=p.D/12/2; // radius ft
-    var Af=Math.PI*r*r, Rf=r/2;
-    var Qfull=p.slope>0?(1.486/p.n)*Af*Math.pow(Rf,2/3)*Math.pow(p.slope,0.5):0;
-    var ratio=Qfull>0?Q/Qfull:999;
-    var pressurized=ratio>=1.0;
-    var yn=normalDepth(Q,p.D,p.slope,p.n);
-    var V=Af>0?Q/Af:0;
-    // Head losses use full-pipe geometry (per Excel methodology)
-    var hf=Rf>0?Math.pow(Q*p.n/(1.486*Af*Math.pow(Rf,2/3)),2)*p.L:0;
-    var he=p.ke*V*V/64.4;
-    var hx=p.kx*V*V/64.4;
-    var htot=hf+he+hx;
-    results.push({pipe:p,Qfull:Qfull,ratio:ratio,pressurized:pressurized,yn:yn,V:V,hf:hf,he:he,hx:hx,htot:htot});
+  // ── Known upstream HGL (pond) and mode ────────────────────────
+  var stKnown=(document.getElementById('hgl_start')||{value:''}).value.trim();
+  var knownHGL=(stKnown!==''&&!isNaN(parseFloat(stKnown)))?parseFloat(stKnown):null;
+  var mode=(document.getElementById('hgl_mode')||{value:'given'}).value;
+  var solveNote='';
+  if(mode==='solve'){
+    if(knownHGL===null){alert('Enter the known upstream HGL (pond WSE) to solve for flow.');return;}
+    var need=function(q){return hglCompute(q,pipes,tw,knownHGL).usReq;};
+    var Qb;
+    if(need(0.001)>=knownHGL){ Qb=0; }
+    else{
+      var hi=1;
+      while(need(hi)<knownHGL&&hi<5000) hi*=2;
+      var lo=0.001;
+      for(var it=0;it<60;it++){var mid=(lo+hi)/2; if(need(mid)<knownHGL) lo=mid; else hi=mid;}
+      Qb=(lo+hi)/2;
+    }
+    // Inlet control (same simplified equation as the Culvert panel), only when HW/D >= 1.0
+    var p0=pipes[0], D0i=p0.D/12, A0i=Math.PI*D0i*D0i/4, Sg=Math.max(p0.slope,0);
+    var hwD=(knownHGL-p0.ui)/D0i, Qin=null;
+    if(hwD>=1.0){
+      var t=(hwD-0.61+0.5*Sg)/0.0078;
+      Qin=t>0?Math.sqrt(t)*A0i*Math.sqrt(D0i):0;
+    }
+    var ctl='barrel / outlet control';
+    Q=Qb;
+    if(Qin!==null&&Qin<Qb){Q=Qin;ctl='inlet control (simplified culvert equation)';}
+    solveNote='<b>SOLVED FLOW: Q = '+Q.toFixed(2)+' cfs ('+(Q*449).toFixed(0)+' gpm)</b> at pond WSE '+knownHGL.toFixed(2)+' ft — '+ctl
+      +(Qin!==null?' [barrel limit '+Qb.toFixed(2)+' cfs, inlet limit '+Qin.toFixed(2)+' cfs]':' [barrel limit '+Qb.toFixed(2)+' cfs; HW/D < 1, inlet control not checked]')+' | ';
+    if(Q<=0.0015){solveNote='<span style="color:#ef4444"><b>No flow: pond WSE is at or below what is needed to move water through the inlet.</b></span> | ';}
   }
-
-  // Chain HGL downstream to upstream
-  // Start: outfall boundary
-  var lastRes=results[results.length-1];
-  var lastYn=lastRes.yn;
-  // Free outfall: HGL_DS = outfall invert + normal depth
-  // Fixed tailwater: HGL_DS = tailwater elevation
-  var HGL_DS_outfall=tw!==null?tw:outInv+lastYn;
-
-  // Process DS to US, assign HGL_DS and HGL_US to each pipe
-  var hgl_ds=HGL_DS_outfall;
-  for(var i=results.length-1;i>=0;i--){
-    var res=results[i];
-    res.HGL_DS=hgl_ds;
-    res.HGL_US=hgl_ds+res.htot;
-    // For gravity flow, HGL should not be below the invert
-    // (pipe runs partially full - HGL is water surface inside pipe)
-    // If HGL_DS < DS_invert, pipe is running below grade (not possible physically - cap at invert)
-    if(res.HGL_DS<res.pipe.di) res.HGL_DS=res.pipe.di+res.yn;
-    if(res.HGL_US<res.pipe.ui) res.HGL_US=res.pipe.ui+res.yn;
-    // Flow depth at DS and US nodes
-    res.depth_DS=res.HGL_DS-res.pipe.di;
-    res.depth_US=res.HGL_US-res.pipe.ui;
-    // Status
-    var crown_US=res.pipe.ui+res.pipe.D/12;
-    var crown_DS=res.pipe.di+res.pipe.D/12;
-    res.flooding=res.pipe.rim>0&&res.HGL_US>res.pipe.rim;
-    res.surcharged=res.HGL_US>crown_US;
-    // Freeboard at US node
-    res.freeboard=res.pipe.rim>0?res.pipe.rim-res.HGL_US:null;
-    // Status text
-    if(res.flooding) res.status='<span style="color:#ef4444">⚠ Flooding</span>';
-    else if(res.pressurized) res.status='<span style="color:#a855f7">⚡ Pressurized</span>';
-    else if(res.ratio>0.85) res.status='<span style="color:#f59e0b">⚠ Near Capacity</span>';
-    else res.status='<span style="color:#22c55e">✓ OK</span>';
-    // Next pipe DS = this pipe US HGL
-    hgl_ds=res.HGL_US;
-  }
+  var C=hglCompute(Q,pipes,tw,knownHGL);
+  var results=C.results,caseA=C.caseA,caseB=C.caseB,govB=C.govB,whyP=C.whyP,HGL_DS_outfall=C.HGL_DS_outfall,lastP=C.lastP,r0=C.r0,usReq=C.usReq;
 
   // Build results table
   var hd='<thead><tr>'
@@ -929,17 +1001,22 @@ function calcHGL(){
 
   document.getElementById('hgl_res').style.display='block';
   document.getElementById('hgl_rt').innerHTML=hd+bd+'</tbody>'+profHd+profBd+'</tbody></table>';
-  var Qshow=Qunit==='gpm'?Q_raw.toFixed(0)+' gpm ('+Q.toFixed(3)+' cfs)':Q.toFixed(3)+' cfs';
-  var bcNote=tw!==null?'Fixed tailwater='+tw.toFixed(2)+' ft':'Free outfall — HGL anchored at outfall invert ('+outInv.toFixed(3)+'ft) + normal depth';
-  var usReq=results[0].HGL_US;
-  var stStr=(document.getElementById('hgl_start')||{value:''}).value.trim();
-  var stNote='';
-  if(stStr!==''&&!isNaN(parseFloat(stStr))){
-    var stH=parseFloat(stStr), marg=stH-usReq;
-    if(marg>=0) stNote=' | <span style="color:#22c55e">✓ Upstream check: required HGL '+usReq.toFixed(2)+' ft, available '+stH.toFixed(2)+' ft — '+marg.toFixed(2)+' ft of head to spare</span>';
-    else stNote=' | <span style="color:#ef4444">⚠ Upstream check: required HGL '+usReq.toFixed(2)+' ft exceeds available '+stH.toFixed(2)+' ft by '+(-marg).toFixed(2)+' ft — pipe cannot pass this Q with the available head</span>';
+  var Qshow=(Qunit==='gpm'&&mode!=='solve')?Q_raw.toFixed(0)+' gpm ('+Q.toFixed(3)+' cfs)':Q.toFixed(3)+' cfs';
+  var bcNote=tw!==null?'Tailwater='+tw.toFixed(2)+' ft':'Free outfall';
+  var mism=Math.abs(outInv-lastP.di)>0.01;
+  var warn=mism?' | <span style="color:#f59e0b">⚠ "Outfall DS Pipe Invert" ('+outInv.toFixed(3)+') differs from the last pipe\'s DS invert ('+lastP.di.toFixed(3)+'); the pipe table value was used</span>':'';
+  var pcase='';
+  if(caseB){
+    pcase=' | Pressure-flow check ('+whyP.join('; ')+'): free-flow inlet HGL '+caseA[0].HGL_US.toFixed(2)+' ft vs full-flow '+caseB[0].HGL_US.toFixed(2)+' ft → <b>'+(govB?'full-flow governs':'free-flow governs')+'</b>';
   }
-  document.getElementById('hgl_no').innerHTML='Q='+Qshow+' | Boundary: '+bcNote+stNote;
+  var stNote='';
+  if(knownHGL!==null){
+    var marg=knownHGL-usReq;
+    if(mode==='solve'&&Math.abs(marg)<0.02) stNote=' | Pond WSE '+knownHGL.toFixed(2)+' ft is fully used by the barrel at this flow';
+    else if(marg>=0) stNote=' | <span style="color:#22c55e">✓ Upstream check: pond WSE needed '+usReq.toFixed(2)+' ft (inlet HGL '+r0.HGL_US.toFixed(2)+' + velocity head'+(r0.depthCtl?' + entrance loss':'')+'), available '+knownHGL.toFixed(2)+' ft — '+marg.toFixed(2)+' ft of head to spare</span>';
+    else stNote=' | <span style="color:#ef4444">⚠ Upstream check: pond WSE needed '+usReq.toFixed(2)+' ft exceeds available '+knownHGL.toFixed(2)+' ft by '+(-marg).toFixed(2)+' ft — pipe cannot pass this Q with the available head</span>';
+  }
+  document.getElementById('hgl_no').innerHTML=solveNote+'Q='+Qshow+' | Boundary: '+bcNote+' (outlet HGL '+HGL_DS_outfall.toFixed(2)+' ft)'+pcase+stNote+warn;
 
   // Draw profile
   var ve=parseFloat(gv('hgl_ve'))||1;
