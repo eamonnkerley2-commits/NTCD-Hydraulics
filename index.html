@@ -562,7 +562,7 @@ function makeScale(dataMin,dataMax,pxMin,pxMax){
 
 
 // ── Save / Open project ───────────────────────────────────────
-function saveProject(){
+async function saveProject(){
   var data={app:'NTCD Hydraulics Calculator',version:1,saved:new Date().toISOString(),fields:{}};
   document.querySelectorAll('input[id],select[id],textarea[id]').forEach(function(el){
     if(el.type==='file'||el.type==='button') return;
@@ -570,9 +570,22 @@ function saveProject(){
   });
   var nm=(document.getElementById('pj_name')||{}).value||'NTCD_Project';
   nm=nm.replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'_')||'NTCD_Project';
-  var blob=new Blob([JSON.stringify(data,null,1)],{type:'application/json'});
+  var text=JSON.stringify(data,null,1), fname=nm+'.ntcd.json';
+  // Chrome / Edge: real "Save As" dialog (choose folder and file name)
+  if(window.showSaveFilePicker){
+    try{
+      var h=await window.showSaveFilePicker({suggestedName:fname,types:[{description:'NTCD project file',accept:{'application/json':['.json']}}]});
+      var w=await h.createWritable();
+      await w.write(text); await w.close();
+      return;
+    }catch(e){
+      if(e&&e.name==='AbortError') return; // user cancelled
+      // any other problem: fall through to the normal download below
+    }
+  }
+  var blob=new Blob([text],{type:'application/json'});
   var a=document.createElement('a');
-  a.href=URL.createObjectURL(blob);a.download=nm+'.ntcd.json';
+  a.href=URL.createObjectURL(blob);a.download=fname;
   document.body.appendChild(a);a.click();
   setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},500);
 }
