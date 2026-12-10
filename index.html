@@ -579,7 +579,7 @@ function openProject(){
   f.value='';f.click();
 }
 function loadProjectData(data){
-  var F=data&&data.fields;
+  var F=data&&(data.fields||data.inputs);
   if(!F) throw new Error('Not an NTCD project file');
   Object.keys(F).forEach(function(id){
     var el=document.getElementById(id);
